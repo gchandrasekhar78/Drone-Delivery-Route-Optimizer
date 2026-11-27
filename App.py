@@ -11,7 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 @app.route("/")
 def home():
-    return send_file(BASE_DIR / "map.html", mimetype="text/html", max_age=0)
+    return send_file(BASE_DIR / "Map.html", mimetype="text/html", max_age=0)
 
 
 @app.route("/health")
