@@ -1,0 +1,63 @@
+import unittest
+
+from optimizer import (DEPOT, ValidationError, build_matrix, haversine,
+                       nearest_neighbor, plan_routes, two_opt)
+
+
+def cust(name, lat, lon):
+    return {"name": name, "location": name, "latitude": lat, "longitude": lon}
+
+
+class OptimizerTests(unittest.TestCase):
+    def test_haversine_zero_and_known_distance(self):
+        self.assertAlmostEqual(haversine(17.385, 78.4867, 17.385, 78.4867), 0.0)
+        # 1 degree of latitude is about 111.2 km
+        self.assertAlmostEqual(haversine(0, 0, 1, 0), 111.19, delta=0.1)
+
+    def test_validation_errors(self):
+        for bad in (None, [], "x", [{"name": "", "latitude": 1, "longitude": 1}],
+                    [cust("a", 91, 0)], [cust("a", 0, 181)],
+                    [{"name": "a", "latitude": "abc", "longitude": 1}],
+                    [{"name": "a", "latitude": float("nan"), "longitude": 1}]):
+            with self.assertRaises(ValidationError):
+                plan_routes(bad)
+
+    def test_bad_settings(self):
+        with self.assertRaises(ValidationError):
+            plan_routes([cust("a", 17.39, 78.49)], speed_kmh=-5)
+
+    def test_all_customers_visited_once(self):
+        customers = [cust(str(i), 17.35 + i * 0.01, 78.45 + (i % 3) * 0.02) for i in range(8)]
+        plan = plan_routes(customers, max_range_km=200)
+        names = [s["name"] for t in plan["trips"] for s in t["stops"]]
+        self.assertEqual(sorted(names), sorted(c["name"] for c in customers))
+
+    def test_two_opt_never_worse_than_nearest_neighbor(self):
+        nodes = [DEPOT] + [cust(str(i), 17.3 + (i * 7 % 11) * 0.01, 78.4 + (i * 5 % 13) * 0.01)
+                           for i in range(12)]
+        matrix = build_matrix(nodes)
+        nn = nearest_neighbor(matrix, range(1, len(nodes)))
+        improved = two_opt(matrix, nn)
+
+        def length(order):
+            path = [0] + order + [0]
+            return sum(matrix[a][b] for a, b in zip(path, path[1:]))
+
+        self.assertLessEqual(length(improved), length(nn) + 1e-9)
+        self.assertEqual(sorted(improved), sorted(nn))
+
+    def test_range_splits_trips_and_flags_unreachable(self):
+        customers = [cust("near1", 17.39, 78.49), cust("near2", 17.40, 78.50),
+                     cust("far", 18.50, 79.50)]
+        plan = plan_routes(customers, max_range_km=10)
+        self.assertEqual([u["name"] for u in plan["unreachable"]], ["far"])
+        for trip in plan["trips"]:
+            self.assertLessEqual(trip["distance_km"], 10.0)
+
+    def test_duplicate_customers_are_both_served(self):
+        plan = plan_routes([cust("a", 17.4, 78.5), cust("a", 17.4, 78.5)])
+        self.assertEqual(sum(len(t["stops"]) for t in plan["trips"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,377 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Drone Delivery Route Optimizer</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: Arial, sans-serif; background: #f2f4f7; color: #1f2937; }
+        header { background: #0b2a6f; color: white; padding: 14px 24px; }
+        header h1 { margin: 0; font-size: 20px; letter-spacing: 1px; }
+        header p { margin: 4px 0 0; font-size: 13px; opacity: .8; }
+        .layout { display: grid; grid-template-columns: 400px 1fr; gap: 16px; padding: 16px; }
+        @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+        .card { background: white; border-radius: 10px; padding: 16px; margin-bottom: 16px;
+                box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+        .card h3 { margin: 0 0 10px; font-size: 15px; color: #0b2a6f; }
+        .row { display: flex; gap: 8px; margin-bottom: 8px; }
+        input { flex: 1; min-width: 0; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+        label { font-size: 12px; color: #475569; display: block; margin-bottom: 2px; }
+        .field { flex: 1; }
+        button { padding: 9px 14px; background: #0b2a6f; color: white; border: none;
+                 border-radius: 6px; cursor: pointer; }
+        button:hover { background: #123a93; }
+        button.secondary { background: #e2e8f0; color: #1f2937; }
+        button.secondary:hover { background: #cbd5e1; }
+        button.danger { background: #dc2626; padding: 3px 8px; }
+        .hint { font-size: 12px; color: #64748b; margin: 4px 0 8px; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { text-align: left; padding: 5px 4px; border-bottom: 1px solid #e5e7eb; }
+        .empty { color: #94a3b8; font-size: 13px; }
+        #map { height: 640px; border-radius: 10px; }
+        #error { color: #b91c1c; font-size: 13px; margin-top: 8px; }
+        .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+        .stat { background: #f1f5f9; border-radius: 8px; padding: 8px; }
+        .stat b { display: block; font-size: 17px; color: #0b2a6f; }
+        .stat span { font-size: 11px; color: #64748b; }
+        .good { color: #15803d; font-weight: bold; }
+        .warn { background: #fef3c7; border-radius: 6px; padding: 8px; font-size: 13px; margin-top: 8px; }
+        .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
+        .num-icon { color: white; font-weight: bold; font-size: 12px; text-align: center;
+                    line-height: 24px; border-radius: 50%; border: 2px solid white;
+                    box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+        .depot-icon { background: #111827; color: white; font-size: 12px; text-align: center;
+                      line-height: 28px; border-radius: 6px; border: 2px solid white;
+                      box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+    </style>
+</head>
+<body>
+<header>
+    <h1>DRONE DELIVERY ROUTE OPTIMIZER</h1>
+    <p>Nearest Neighbor + 2-opt routing with battery-range trip planning</p>
+</header>
+ 
+<div class="layout">
+    <div>
+        <div class="card">
+            <h3>Add Customer</h3>
+            <div class="row">
+                <input id="name" placeholder="Customer name">
+                <input id="location" placeholder="Location">
+            </div>
+            <div class="row">
+                <input id="latitude" type="number" step="any" placeholder="Latitude">
+                <input id="longitude" type="number" step="any" placeholder="Longitude">
+            </div>
+            <div class="hint">Tip: click anywhere on the map to fill in the coordinates.</div>
+            <div class="row">
+                <button id="addBtn">Add Customer</button>
+                <button id="sampleBtn" class="secondary">Load Sample</button>
+            </div>
+        </div>
+ 
+        <div class="card">
+            <h3>Drone Settings</h3>
+            <div class="row">
+                <div class="field"><label for="speed">Speed (km/h)</label>
+                    <input id="speed" type="number" min="1" step="any" value="40"></div>
+                <div class="field"><label for="range">Max range per trip (km)</label>
+                    <input id="range" type="number" min="1" step="any" value="20"></div>
+            </div>
+        </div>
+ 
+        <div class="card">
+            <h3>Customers (<span id="count">0</span>)</h3>
+            <div id="customerList" class="empty">No customers added</div>
+            <div class="row" style="margin-top:10px">
+                <button id="optimizeBtn">Optimize Route</button>
+                <button id="clearBtn" class="secondary">Clear All</button>
+            </div>
+            <div id="error"></div>
+        </div>
+ 
+        <div class="card" id="resultCard" style="display:none">
+            <h3>Result</h3>
+            <div class="stats" id="stats"></div>
+            <div id="trips"></div>
+            <div id="unreachable"></div>
+            <div class="row" style="margin-top:10px">
+                <button id="csvBtn" class="secondary">Download CSV</button>
+            </div>
+        </div>
+    </div>
+ 
+    <div><div id="map"></div></div>
+</div>
+ 
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    var TRIP_COLORS = ["#1d4ed8", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2"];
+    var depot = { latitude: 17.3850, longitude: 78.4867, name: "Delivery Center" };
+    var customers = [];
+    var lastPlan = null;
+ 
+    var SAMPLE = [
+        { name: "Charminar Store", location: "Charminar", latitude: 17.3616, longitude: 78.4747 },
+        { name: "Hitech City Office", location: "Hitech City", latitude: 17.4435, longitude: 78.3772 },
+        { name: "Secunderabad Clinic", location: "Secunderabad", latitude: 17.4399, longitude: 78.4983 },
+        { name: "Banjara Hills Cafe", location: "Banjara Hills", latitude: 17.4126, longitude: 78.4482 },
+        { name: "LB Nagar Shop", location: "LB Nagar", latitude: 17.3457, longitude: 78.5522 }
+    ];
+ 
+    var map = L.map("map").setView([depot.latitude, depot.longitude], 12);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+ 
+    var previewLayer = L.layerGroup().addTo(map);
+    var routeLayer = L.layerGroup().addTo(map);
+    var pickMarker = null;
+ 
+    function $(id) { return document.getElementById(id); }
+ 
+    function showError(message) { $("error").textContent = message || ""; }
+ 
+    function depotMarker() {
+        return L.marker([depot.latitude, depot.longitude], {
+            icon: L.divIcon({ className: "", html: '<div class="depot-icon">HQ</div>',
+                              iconSize: [28, 28], iconAnchor: [14, 14] })
+        }).bindPopup("Drone Starting Point / Delivery Center");
+    }
+ 
+    function numberMarker(lat, lon, text, color, popupLines) {
+        var marker = L.marker([lat, lon], {
+            icon: L.divIcon({
+                className: "",
+                html: '<div class="num-icon" style="background:' + color + ';width:24px;height:24px">' + text + "</div>",
+                iconSize: [24, 24], iconAnchor: [12, 12]
+            })
+        });
+        var box = document.createElement("div");   // textContent avoids HTML injection
+        popupLines.forEach(function (line, i) {
+            var el = document.createElement(i === 0 ? "b" : "div");
+            el.textContent = line;
+            box.appendChild(el);
+        });
+        return marker.bindPopup(box);
+    }
+ 
+    function clearResult() {
+        routeLayer.clearLayers();
+        lastPlan = null;
+        $("resultCard").style.display = "none";
+    }
+ 
+    function renderCustomers() {
+        $("count").textContent = customers.length;
+        var list = $("customerList");
+        list.textContent = "";
+        previewLayer.clearLayers();
+        depotMarker().addTo(previewLayer);
+ 
+        if (customers.length === 0) {
+            list.className = "empty";
+            list.textContent = "No customers added";
+            return;
+        }
+        list.className = "";
+ 
+        var table = document.createElement("table");
+        customers.forEach(function (c, index) {
+            var tr = document.createElement("tr");
+            var td1 = document.createElement("td");
+            td1.textContent = (index + 1) + ". " + c.name;
+            var td2 = document.createElement("td");
+            td2.textContent = c.location;
+            var td3 = document.createElement("td");
+            var del = document.createElement("button");
+            del.className = "danger";
+            del.textContent = "x";
+            del.title = "Remove";
+            del.onclick = function () { customers.splice(index, 1); clearResult(); renderCustomers(); };
+            td3.appendChild(del);
+            tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+            table.appendChild(tr);
+ 
+            numberMarker(c.latitude, c.longitude, index + 1, "#64748b",
+                         [c.name, c.location, c.latitude + ", " + c.longitude]).addTo(previewLayer);
+        });
+        list.appendChild(table);
+    }
+ 
+    function addCustomer() {
+        showError("");
+        var name = $("name").value.trim();
+        var location = $("location").value.trim();
+        var lat = $("latitude").value;
+        var lon = $("longitude").value;
+ 
+        if (!name || !location || lat === "" || lon === "") {
+            showError("Please enter all customer details");
+            return;
+        }
+        lat = Number(lat); lon = Number(lon);
+        if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+            showError("Enter valid coordinates");
+            return;
+        }
+        customers.push({ name: name, location: location, latitude: lat, longitude: lon });
+        ["name", "location", "latitude", "longitude"].forEach(function (id) { $(id).value = ""; });
+        if (pickMarker) { map.removeLayer(pickMarker); pickMarker = null; }
+        clearResult();
+        renderCustomers();
+    }
+ 
+    map.on("click", function (e) {
+        $("latitude").value = e.latlng.lat.toFixed(5);
+        $("longitude").value = e.latlng.lng.toFixed(5);
+        if (pickMarker) map.removeLayer(pickMarker);
+        pickMarker = L.circleMarker(e.latlng, { radius: 7, color: "#dc2626" }).addTo(map);
+    });
+ 
+    function stat(value, label) {
+        var d = document.createElement("div");
+        d.className = "stat";
+        var b = document.createElement("b"); b.textContent = value;
+        var s = document.createElement("span"); s.textContent = label;
+        d.appendChild(b); d.appendChild(s);
+        return d;
+    }
+ 
+    function renderPlan(plan) {
+        lastPlan = plan;
+        routeLayer.clearLayers();
+        previewLayer.clearLayers();
+        depotMarker().addTo(routeLayer);
+ 
+        var bounds = [[depot.latitude, depot.longitude]];
+ 
+        plan.trips.forEach(function (trip, t) {
+            var color = TRIP_COLORS[t % TRIP_COLORS.length];
+            var path = [[depot.latitude, depot.longitude]];
+            trip.stops.forEach(function (s) {
+                var pos = [s.latitude, s.longitude];
+                path.push(pos);
+                bounds.push(pos);
+                numberMarker(s.latitude, s.longitude, s.order, color,
+                    [s.name, s.location, "Trip " + trip.trip + ", stop " + s.order,
+                     "Leg: " + s.leg_km + " km"]).addTo(routeLayer);
+            });
+            path.push([depot.latitude, depot.longitude]);
+            L.polyline(path, { color: color, weight: 4, opacity: 0.85 }).addTo(routeLayer);
+        });
+        if (bounds.length > 1) map.fitBounds(bounds, { padding: [40, 40] });
+ 
+        var stats = $("stats");
+        stats.textContent = "";
+        stats.appendChild(stat(plan.total_distance + " km", "Total distance"));
+        stats.appendChild(stat(plan.total_time_min + " min", "Estimated time"));
+        stats.appendChild(stat(plan.trips.length, "Trips (battery charges)"));
+        stats.appendChild(stat(plan.savings_pct + "%", "Saved vs. entered order (" + plan.savings_km + " km)"));
+ 
+        var tripsBox = $("trips");
+        tripsBox.textContent = "";
+        plan.trips.forEach(function (trip, t) {
+            var head = document.createElement("div");
+            head.style.margin = "8px 0 4px";
+            var sw = document.createElement("span");
+            sw.className = "swatch";
+            sw.style.background = TRIP_COLORS[t % TRIP_COLORS.length];
+            head.appendChild(sw);
+            var label = document.createElement("b");
+            label.textContent = "Trip " + trip.trip + " - " + trip.distance_km + " km, ~" + trip.duration_min + " min";
+            head.appendChild(label);
+            tripsBox.appendChild(head);
+ 
+            var ol = document.createElement("ol");
+            ol.style.margin = "0"; ol.style.fontSize = "13px";
+            trip.stops.forEach(function (s) {
+                var li = document.createElement("li");
+                li.textContent = s.name + " (" + s.location + ") +" + s.leg_km + " km";
+                ol.appendChild(li);
+            });
+            var back = document.createElement("li");
+            back.style.listStyle = "none";
+            back.textContent = "Return to Delivery Center +" + trip.return_leg_km + " km";
+            ol.appendChild(back);
+            tripsBox.appendChild(ol);
+        });
+ 
+        var un = $("unreachable");
+        un.textContent = "";
+        if (plan.unreachable.length) {
+            var w = document.createElement("div");
+            w.className = "warn";
+            w.textContent = "Out of range (skipped): " + plan.unreachable.map(function (u) {
+                return u.name + " (round trip " + u.round_trip_km + " km)";
+            }).join(", ");
+            un.appendChild(w);
+        }
+        $("resultCard").style.display = "block";
+    }
+ 
+    async function optimizeRoute() {
+        showError("");
+        if (customers.length === 0) { showError("Please add customers first"); return; }
+ 
+        try {
+            var response = await fetch("/optimize", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    customers: customers,
+                    speed_kmh: $("speed").value,
+                    max_range_km: $("range").value
+                })
+            });
+            var data = await response.json();
+            if (!response.ok) throw new Error(data.error || "Optimization failed");
+            renderPlan(data);
+        } catch (error) {
+            showError(error.message);
+        }
+    }
+ 
+    function downloadCsv() {
+        if (!lastPlan) return;
+        var rows = [["trip", "order", "name", "location", "latitude", "longitude", "leg_km"]];
+        lastPlan.trips.forEach(function (t) {
+            t.stops.forEach(function (s) {
+                rows.push([t.trip, s.order, s.name, s.location, s.latitude, s.longitude, s.leg_km]);
+            });
+        });
+        var csv = rows.map(function (r) {
+            return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(",");
+        }).join("\n");
+        var link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+        link.download = "delivery_route.csv";
+        link.click();
+    }
+ 
+    $("addBtn").onclick = addCustomer;
+    $("optimizeBtn").onclick = optimizeRoute;
+    $("csvBtn").onclick = downloadCsv;
+    $("sampleBtn").onclick = function () {
+        customers = SAMPLE.map(function (c) { return Object.assign({}, c); });
+        clearResult(); renderCustomers();
+    };
+    $("clearBtn").onclick = function () { customers = []; clearResult(); renderCustomers(); showError(""); };
+ 
+    // Load defaults from the server (falls back to the values above)
+    fetch("/api/config").then(function (r) { return r.json(); }).then(function (cfg) {
+        depot = cfg.depot;
+        $("speed").value = cfg.speed_kmh;
+        $("range").value = cfg.max_range_km;
+        map.setView([depot.latitude, depot.longitude], 12);
+        renderCustomers();
+    }).catch(function () { renderCustomers(); });
+ 
+    renderCustomers();
+</script>
+</body>
+</html>
+ 
